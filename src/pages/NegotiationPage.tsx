@@ -68,6 +68,10 @@ export default function NegotiationPage() {
   const [error, setError] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [confirmClose, setConfirmClose] = useState(false)
+  /** 撤回定案（db/32，只有副部長）：理由必填，紀錄存 quote_reopens */
+  const [reopens, setReopens] = useState<{ reopened_at: string; reason: string }[]>([])
+  const [reopenReason, setReopenReason] = useState('')
+  const [confirmReopen, setConfirmReopen] = useState(false)
   /** 整單打折取整（副部長）：輸入「幾折」，如 9、8.5 */
   const [discZhe, setDiscZhe] = useState('9')
   const [roundTo, setRoundTo] = useState(1000)
@@ -102,6 +106,11 @@ export default function NegotiationPage() {
       rationale: DEFAULT_RATIONALE,
     }])))
     setLoading(false)
+
+    // 撤回紀錄只是提示，查不到不擋議價
+    const rp = await supabase.from('quote_reopens').select('reopened_at, reason')
+      .eq('quote_id', id).order('reopened_at', { ascending: false })
+    setReopens((rp.data ?? []) as { reopened_at: string; reason: string }[])
 
     // 關卡列的人名：查不到、查失敗都只是退回顯示職稱，不擋議價
     const qd = q.data as Quote
@@ -268,6 +277,26 @@ export default function NegotiationPage() {
     await load()
   }
 
+  /** 撤回定案：還原定案前單價、抹零歸零、回到已核定。快照與權限都在 RPC（db/32） */
+  async function reopenCase() {
+    if (!quote) return
+    if (!reopenReason.trim()) { setError('撤回定案必須填寫理由。'); return }
+    setBusy(true)
+    setError(null)
+    setMsg(null)
+    const { data, error: e } = await supabase.rpc('reopen_quote_case', {
+      p_quote_id: quote.id,
+      p_reason: reopenReason.trim(),
+    })
+    setBusy(false)
+    if (e) { setError(`撤回定案失敗：${e.message}`); return }
+    const res = (data ?? {}) as { lines_restored?: number }
+    setConfirmReopen(false)
+    setReopenReason('')
+    setMsg(`已撤回定案，回到議價前：還原單價 ${Number(res.lines_restored ?? 0)} 項、整單折讓歸零。`)
+    await load()
+  }
+
   if (loading) return <div className="p-10 text-center text-ink-500">議價資料載入中…</div>
 
   if (!quote) {
@@ -358,6 +387,44 @@ export default function NegotiationPage() {
       </div>
 
       {closed && <Alert kind="info">本案已定案，金額以定案版為準。</Alert>}
+      {!closed && reopens.length > 0 && (
+        <Alert kind="warn" title={`副部長已撤回定案（${timeText(reopens[0].reopened_at)}）`}>
+          {reopens[0].reason}
+        </Alert>
+      )}
+      {closed && isViceDirector && (
+        <div className="card space-y-2">
+          <label className="block text-[0.8125rem] font-bold text-ink-900" htmlFor="reopen-note">
+            撤回定案（回到議價前）<span className="ml-1.5 text-xs font-normal text-ink-500">（理由必填）</span>
+          </label>
+          <textarea
+            id="reopen-note"
+            className="field" rows={2} value={reopenReason}
+            placeholder="請寫明撤回原因"
+            onChange={(e) => setReopenReason(e.target.value)}
+          />
+          {confirmReopen ? (
+            <ConfirmPanel
+              tone="danger"
+              title="確認撤回定案"
+              confirmLabel="確認撤回"
+              busy={busy}
+              onConfirm={() => void reopenCase()}
+              onCancel={() => setConfirmReopen(false)}
+            >
+              <p>
+                議價改過的單價會還原成原報價、整單折讓歸零，狀態回到「已核定」，之後可重新議價定案。
+                定案當下的金額會另存紀錄，議價歷程保留。
+              </p>
+            </ConfirmPanel>
+          ) : (
+            <button
+              type="button" className="btn btn-danger w-full" disabled={busy || !reopenReason.trim()}
+              onClick={() => setConfirmReopen(true)}
+            >撤回定案</button>
+          )}
+        </div>
+      )}
       {!isViceDirector && !closed && (
         <Alert kind="info">議價減價與定案限行政管理部副部長；本頁僅供檢視。</Alert>
       )}
