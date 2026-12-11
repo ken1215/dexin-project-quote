@@ -69,9 +69,11 @@ export default function NegotiationPage() {
   const [msg, setMsg] = useState<string | null>(null)
   const [confirmClose, setConfirmClose] = useState(false)
   /** 撤回定案（db/32，只有副部長）：理由必填，紀錄存 quote_reopens */
-  const [reopens, setReopens] = useState<{ reopened_at: string; reason: string }[]>([])
+  /** kind：reopen＝撤回定案（db/32）、renego＝再次議價（db/33，每單一次） */
+  const [reopens, setReopens] = useState<{ reopened_at: string; reason: string; kind: string }[]>([])
   const [reopenReason, setReopenReason] = useState('')
   const [confirmReopen, setConfirmReopen] = useState(false)
+  const [confirmRenego, setConfirmRenego] = useState(false)
   /** 整單打折取整（副部長）：輸入「幾折」，如 9、8.5 */
   const [discZhe, setDiscZhe] = useState('9')
   const [roundTo, setRoundTo] = useState(1000)
@@ -108,9 +110,9 @@ export default function NegotiationPage() {
     setLoading(false)
 
     // 撤回紀錄只是提示，查不到不擋議價
-    const rp = await supabase.from('quote_reopens').select('reopened_at, reason')
+    const rp = await supabase.from('quote_reopens').select('reopened_at, reason, kind')
       .eq('quote_id', id).order('reopened_at', { ascending: false })
-    setReopens((rp.data ?? []) as { reopened_at: string; reason: string }[])
+    setReopens((rp.data ?? []) as { reopened_at: string; reason: string; kind: string }[])
 
     // 關卡列的人名：查不到、查失敗都只是退回顯示職稱，不擋議價
     const qd = q.data as Quote
@@ -297,6 +299,23 @@ export default function NegotiationPage() {
     await load()
   }
 
+  /** 再次議價（db/33）：保留定案價回到已核定，每單限一次；次數與權限都在 RPC */
+  async function renegoCase() {
+    if (!quote) return
+    if (!reopenReason.trim()) { setError('再次議價必須填寫理由。'); return }
+    setBusy(true); setError(null); setMsg(null)
+    const { error: e } = await supabase.rpc('renegotiate_quote_case', {
+      p_quote_id: quote.id,
+      p_reason: reopenReason.trim(),
+    })
+    setBusy(false)
+    if (e) { setError(`再次議價失敗：${e.message}`); return }
+    setConfirmRenego(false)
+    setReopenReason('')
+    setMsg('已開啟再次議價：從目前定案價接著議價，定案後即不能再開。')
+    await load()
+  }
+
   if (loading) return <div className="p-10 text-center text-ink-500">議價資料載入中…</div>
 
   if (!quote) {
@@ -318,6 +337,7 @@ export default function NegotiationPage() {
    */
   const editable = isViceDirector && (quote.status === 'approved' || quote.status === 'negotiating')
   const closed = quote.status === 'closed'
+  const renegoUsed = reopens.some((r) => r.kind === 'renego')
   const rounds = Array.from(new Set(negos.map((n) => Number(n.round)))).sort((a, b) => b - a)
   // 「院方還價」只有改版前（採購角色還在）的舊歷程才有值，新單不渲染這一欄
   const hasOffer = negos.some((n) => n.client_offer !== null)
@@ -388,21 +408,42 @@ export default function NegotiationPage() {
 
       {closed && <Alert kind="info">本案已定案，金額以定案版為準。</Alert>}
       {!closed && reopens.length > 0 && (
-        <Alert kind="warn" title={`副部長已撤回定案（${timeText(reopens[0].reopened_at)}）`}>
+        <Alert kind="warn" title={`副部長已${reopens[0].kind === 'renego' ? '開啟再次議價' : '撤回定案'}（${timeText(reopens[0].reopened_at)}）`}>
           {reopens[0].reason}
         </Alert>
       )}
       {closed && isViceDirector && (
         <div className="card space-y-2">
           <label className="block text-[0.8125rem] font-bold text-ink-900" htmlFor="reopen-note">
-            撤回定案（回到議價前）<span className="ml-1.5 text-xs font-normal text-ink-500">（理由必填）</span>
+            再次議價／撤回定案<span className="ml-1.5 text-xs font-normal text-ink-500">（理由必填）</span>
           </label>
           <textarea
             id="reopen-note"
             className="field" rows={2} value={reopenReason}
-            placeholder="請寫明撤回原因"
+            placeholder="請寫明再次議價或撤回的原因"
             onChange={(e) => setReopenReason(e.target.value)}
           />
+          {confirmRenego ? (
+            <ConfirmPanel
+              title="確認再次議價"
+              confirmLabel="確認再次議價"
+              busy={busy}
+              onConfirm={() => void renegoCase()}
+              onCancel={() => setConfirmRenego(false)}
+            >
+              <p>
+                單價與整單折讓維持目前定案版，狀態回到「已核定」，從定案價接著議價後再定案。
+                <span className="font-semibold text-warn">每張單限一次</span>，用過即不能再開。
+              </p>
+            </ConfirmPanel>
+          ) : renegoUsed ? (
+            <p className="text-xs text-ink-500">本單已再次議價過（一次為限）。</p>
+          ) : (
+            <button
+              type="button" className="btn w-full" disabled={busy || !reopenReason.trim() || confirmReopen}
+              onClick={() => setConfirmRenego(true)}
+            >再次議價（限一次）</button>
+          )}
           {confirmReopen ? (
             <ConfirmPanel
               tone="danger"
@@ -419,7 +460,7 @@ export default function NegotiationPage() {
             </ConfirmPanel>
           ) : (
             <button
-              type="button" className="btn btn-danger w-full" disabled={busy || !reopenReason.trim()}
+              type="button" className="btn btn-danger w-full" disabled={busy || !reopenReason.trim() || confirmRenego}
               onClick={() => setConfirmReopen(true)}
             >撤回定案</button>
           )}
